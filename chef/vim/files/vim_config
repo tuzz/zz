@@ -61,6 +61,7 @@ set tabstop=2                     " A tab is two spaces long
 set timeoutlen=300                " Leader key timeout is 300ms
 set undodir=~/.config/nvim/undo   " Store undo files
 set undofile                      " Persist undos between sessions
+set updatetime=50                 " Update gitgutter 50ms after typing stops
 set wildmode=list:longest,full    " Autocompletion favours longer string
 set guicursor=n-v-c-i:block       " Always use a block cursor
 set mouse=                        " Disable mouse support
@@ -102,20 +103,45 @@ au FileType qf setlocal statusline=[quickfix]\ [%L\ %{line('$')==1?'line':'lines
 au BufReadPost * if &filetype !~ '^git\c' && line("'\"") > 0 && line("'\"") <= line("$")
   \| exe "normal! g`\"" | endif
 
-" Strip trailing whitespace on write
-function! <SID>StripTrailingWhitespace()
-    let _s=@/
-    let l = line(".")
-    let c = col(".")
-    %s/\s\+$//e
-    let @/=_s
-    call cursor(l, c)
-endfunction
-autocmd BufWritePre * :call <SID>StripTrailingWhitespace()
+" Strip trailing whitespace on write. Only rewrite lines ending in a space or tab, which is faster than :%s/\s\+$//e
+lua << EOF
+vim.api.nvim_create_autocmd("BufWritePre", { callback = function(args)
+  for i, line in ipairs(vim.api.nvim_buf_get_lines(args.buf, 0, -1, false)) do
+    local last = line:byte(-1)
+    if last == 32 or last == 9 then vim.api.nvim_buf_set_lines(args.buf, i - 1, i, false, {(line:gsub("[ \t]+$", ""))}) end
+  end
+end })
+EOF
 
 let g:gitgutter_signs = 0
 let g:gitgutter_highlight_linenrs = 1
 set signcolumn=no
+
+" Reset the line under the cursor, or the visual selection, to git's index version. Use ,hu for gitgutter's whole hunk.
+lua << EOF
+vim.keymap.set({"n", "x"}, "<leader>u", function()
+  local first, last = math.min(vim.fn.line("v"), vim.fn.line(".")), math.max(vim.fn.line("v"), vim.fn.line("."))
+  if vim.fn.mode() ~= "n" then vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "n", false) end
+
+  local index = vim.fn.systemlist({"git", "-C", vim.fn.expand("%:p:h"), "show", ":./" .. vim.fn.expand("%:t")})
+  if vim.v.shell_error ~= 0 then return vim.notify("This file isn't in git's index", vim.log.levels.WARN) end
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  local hunks = vim.diff(table.concat(index, "\n") .. "\n", table.concat(lines, "\n") .. "\n", {result_type = "indices"})
+
+  for i = #hunks, 1, -1 do -- Backwards, so that changing the line count doesn't move the hunks before it.
+    local index_start, index_count, start, count = unpack(hunks[i])
+    local top, bottom = math.max(start, 1), math.max(start, 1, start + count - 1) -- A deletion is on the line above it, like gitgutter shows it.
+    if index_count == count then -- Changed lines match up one to one, so only reset the selected ones.
+      for line = math.max(first, start), math.min(last, start + count - 1) do
+        vim.api.nvim_buf_set_lines(0, line - 1, line, false, {index[index_start + line - start]})
+      end
+    elseif first <= bottom and top <= last then -- Otherwise reset the whole hunk, e.g. added or deleted lines.
+      local from = count == 0 and start or start - 1 -- Deleted lines go back after line start.
+      vim.api.nvim_buf_set_lines(0, from, from + count, false, vim.list_slice(index, index_start, index_start + index_count - 1))
+    end
+  end
+end)
+EOF
 
 " Use the jellybeans colorscheme with some tweaks
 let g:jellybeans_background_color_256=0
@@ -200,9 +226,6 @@ nmap q? <Nop>
 
 " Disable showing the man page for word under the cursor.
 map <S-k> <Nop>
-
-" Bind <leader-h> to open a vertical split for help docs
-nmap <leader>h :vertical :help<space>
 
 " Bind nerdtree to leader-n
 nmap <leader>n :NERDTreeToggle<cr>:echo<cr>

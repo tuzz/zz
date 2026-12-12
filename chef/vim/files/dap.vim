@@ -182,6 +182,9 @@ lua << EOF
     end, {silent = true})
   end
 
+  -- In visual mode, change every selected line, e.g. move several entities at once.
+  for _, key in ipairs({'<Up>', '<Down>', '<S-Up>', '<S-Down>'}) do vim.keymap.set('x', key, idle_keys[key], {silent = true}) end
+
   if not disasm._registered then
     disasm.setup({
       dapui_register = true,
